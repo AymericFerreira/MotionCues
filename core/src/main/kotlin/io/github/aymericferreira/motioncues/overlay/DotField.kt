@@ -2,6 +2,7 @@ package io.github.aymericferreira.motioncues.overlay
 
 import io.github.aymericferreira.motioncues.model.Vec2
 import io.github.aymericferreira.motioncues.settings.PatternStyle
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -72,13 +73,25 @@ class DotField(
         }
     }
 
+    /** Clear transient velocity so motion cannot resume after the renderer has been stopped. */
+    fun resetMotion() {
+        for (dot in _dots) {
+            dot.vx = 0f
+            dot.vy = 0f
+        }
+    }
+
     /**
      * Advance the field by [dt] seconds given the current [drift] (screen fractions/second).
+     * Returns true if any dot visibly moved — false lets the renderer skip the redraw entirely,
+     * which is what keeps the overlay cheap while the vehicle cruises steadily.
      */
-    fun update(drift: Vec2, dt: Float) {
+    fun update(drift: Vec2, dt: Float): Boolean {
         when (pattern) {
-            PatternStyle.STATIC -> return // fixed reference grid
+            PatternStyle.STATIC -> return false // fixed reference grid
             PatternStyle.EDGES -> {
+                // Edge dots move only with drift; below the idle threshold nothing changes.
+                if (drift.magnitude < IDLE_SPEED) return false
                 // Move each dot along the border by the drift component tangent to its edge, so the
                 // physical speed along the edge matches the drift speed.
                 val loopLen = 4f * (1f - 2f * EDGE_INSET)
@@ -89,8 +102,14 @@ class DotField(
                     val (x, y) = edgePos(d.t)
                     d.x = x; d.y = y
                 }
+                return true
             }
             PatternStyle.DYNAMIC -> {
+                // Fully idle (no drift, eased velocities decayed): snap to rest and report no change.
+                if (drift.magnitude < IDLE_SPEED && _dots.none { abs(it.vx) >= IDLE_SPEED || abs(it.vy) >= IDLE_SPEED }) {
+                    for (d in _dots) { d.vx = 0f; d.vy = 0f }
+                    return false
+                }
                 val ease = if (velocityTau <= 0f) 1f else (dt / (velocityTau + dt)).coerceIn(0f, 1f)
                 for (d in _dots) {
                     d.vx += ease * (drift.x - d.vx)
@@ -98,6 +117,7 @@ class DotField(
                     d.x = wrap01(d.x + d.vx * dt)
                     d.y = wrap01(d.y + d.vy * dt)
                 }
+                return true
             }
         }
     }
@@ -105,6 +125,9 @@ class DotField(
     private companion object {
         /** Inset of the edge ring from the screen border, in screen fractions. */
         const val EDGE_INSET = 0.1f
+
+        /** Speeds below this (screen fractions/s, ~0.05%/s) are invisible; treat as at rest. */
+        const val IDLE_SPEED = 0.0005f
 
         fun wrap01(v: Float): Float {
             var r = v % 1f

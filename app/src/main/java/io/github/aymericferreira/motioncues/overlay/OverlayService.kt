@@ -4,15 +4,19 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
+import android.os.PowerManager
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -22,6 +26,7 @@ import io.github.aymericferreira.motioncues.MainActivity
 import io.github.aymericferreira.motioncues.R
 import io.github.aymericferreira.motioncues.motion.MotionEngine
 import io.github.aymericferreira.motioncues.motion.VehicleDetector
+import io.github.aymericferreira.motioncues.settings.PatternStyle
 import io.github.aymericferreira.motioncues.settings.Settings
 import io.github.aymericferreira.motioncues.settings.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +44,10 @@ import kotlin.math.sqrt
  *    in-process as a vehicle starts/stops moving. Doing this in-process avoids the Android 12+
  *    background foreground-service-start restriction — the service is only ever *started* from the
  *    foreground (app button or Quick Settings tile).
+ *
+ * Sensor registration is state-dependent to keep long car rides cheap: full-rate motion sensors
+ * only while the overlay is visible, a slow accelerometer while merely monitoring, and nothing at
+ * all while the screen is off (nobody is reading a dark screen).
  */
 class OverlayService : LifecycleService(), SensorEventListener {
 
@@ -51,11 +60,33 @@ class OverlayService : LifecycleService(), SensorEventListener {
     private var overlayView: OverlayView? = null
 
     private var settings: Settings = Settings()
+    private var settingsLoaded = false
+    private var armed = false
     private var overlayShown = false
+    private var screenOn = true
 
-    private var lastLinearTs = 0L
-    private var lastAccelTs = 0L
+    private val sensorTiming = SensorSampleTiming(MAX_DRIFT_DT, MAX_DETECTOR_DT)
     private var hasLinearSensor = false
+    private var hasGravitySensor = false
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOn = false
+                    updateOverlayAnimation()
+                    updateSensorRegistration()
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    screenOn = true
+                    engine.reset() // stale filter state after the gap
+                    updateScreenRotation()
+                    updateSensorRegistration()
+                    updateOverlayAnimation()
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -64,19 +95,32 @@ class OverlayService : LifecycleService(), SensorEventListener {
         store = SettingsStore(applicationContext)
         createNotificationChannel()
 
+        hasLinearSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION) != null
+        hasGravitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY) != null
+        screenOn = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
+
+        registerReceiver(screenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        })
+
         lifecycleScope.launch {
             store.settings.collect { newSettings ->
-                val autoChanged = newSettings.autoDetect != settings.autoDetect
+                val firstLoad = !settingsLoaded
+                val autoChanged = !firstLoad && newSettings.autoDetect != settings.autoDetect
+                val patternChanged = !firstLoad && newSettings.patternStyle != settings.patternStyle
                 settings = newSettings
+                settingsLoaded = true
                 overlayView?.applySettings(newSettings)
-                // If auto-detect was just turned off, make sure the overlay is shown while armed.
-                if (autoChanged && !newSettings.autoDetect) {
-                    showOverlay()
-                } else if (autoChanged && newSettings.autoDetect) {
-                    detector.reset()
-                    if (!detector.inVehicle) hideOverlay()
+                if (armed) {
+                    if (autoChanged) detector.reset()
+                    if (firstLoad || autoChanged) applyArmedVisibility()
+                    if (firstLoad || autoChanged || patternChanged) {
+                        updateOverlayAnimation()
+                        updateSensorRegistration()
+                    }
+                    if (firstLoad || autoChanged) updateNotification()
                 }
-                updateNotification()
             }
         }
     }
@@ -92,72 +136,144 @@ class OverlayService : LifecycleService(), SensorEventListener {
         // ACTION_START (or restart): go foreground promptly to satisfy the FGS time limit.
         startForegroundCompat()
         _running.value = true
-        registerSensors()
+        armed = true
         engine.reset()
         detector.reset()
-        // Manual start with auto-detect off shows the overlay immediately; with auto-detect on we
-        // stay in monitoring mode until the detector fires.
-        if (!settings.autoDetect) showOverlay() else hideOverlay()
+        updateScreenRotation()
+        // The show/hide decision needs the persisted settings; if the DataStore read hasn't
+        // delivered them yet, the collector above applies it on first load instead.
+        if (settingsLoaded) applyArmedVisibility()
+        updateSensorRegistration()
+        updateNotification()
         return START_STICKY
+    }
+
+    /** Manual mode shows the overlay; auto-detect shows it only while the detector says vehicle. */
+    private fun applyArmedVisibility() {
+        if (!settings.autoDetect || detector.inVehicle) showOverlay() else hideOverlay()
     }
 
     // ---- Sensors ----
 
-    private fun registerSensors() {
-        val linear = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
-        hasLinearSensor = linear != null
-        linear?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-        sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+    /**
+     * (Re)register exactly the sensors the current state needs:
+     *  - overlay visible: drift source at game rate (linear-acceleration, or raw accelerometer as
+     *    fallback) plus a gravity reference for the orientation axes;
+     *  - monitoring only: raw accelerometer at the slow UI rate for the vehicle detector;
+     *  - screen off or not armed: nothing.
+     */
+    private fun updateSensorRegistration() {
+        sensorManager.unregisterListener(this)
+        sensorTiming.reset()
+        if (!armed || !screenOn) return
+
+        val needDrift = overlayShown && settings.patternStyle != PatternStyle.STATIC
+        val needDetector = settings.autoDetect
+
+        if (needDrift && hasLinearSensor) {
+            sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)?.let {
+                sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+            }
+        }
+        if (needDrift && hasGravitySensor) {
+            sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let {
+                sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+            }
+        }
+
+        // Raw accelerometer: drift fallback (game rate), gravity estimation when there is no
+        // gravity sensor (UI rate), and/or the vehicle detector (slow rate). Register once at the
+        // fastest rate anything needs.
+        val accelRate = when {
+            needDrift && !hasLinearSensor -> SensorManager.SENSOR_DELAY_GAME
+            needDrift && !hasGravitySensor -> SensorManager.SENSOR_DELAY_UI
+            needDetector -> SensorManager.SENSOR_DELAY_NORMAL
+            else -> -1
+        }
+        if (accelRate >= 0) {
+            sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+                sensorManager.registerListener(this, it, accelRate)
+            }
         }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
         when (event.sensor.type) {
-            Sensor.TYPE_LINEAR_ACCELERATION -> {
-                val dt = deltaSeconds(event.timestamp, lastLinearTs).also { lastLinearTs = event.timestamp }
-                if (dt > 0f) {
-                    val drift = engine.update(event.values[0], event.values[1], event.values[2], settings.sensitivity, dt)
-                    overlayView?.setDrift(drift)
-                }
+            Sensor.TYPE_LINEAR_ACCELERATION -> handleLinearAcceleration(event)
+            Sensor.TYPE_GRAVITY -> {
+                engine.setGravity(event.values[0], event.values[1], event.values[2])
             }
-            Sensor.TYPE_ACCELEROMETER -> {
-                val dt = deltaSeconds(event.timestamp, lastAccelTs).also { lastAccelTs = event.timestamp }
-                if (dt <= 0f) return
-                val x = event.values[0]; val y = event.values[1]; val z = event.values[2]
-                if (!hasLinearSensor) {
-                    overlayView?.setDrift(engine.updateFromAccelerometer(x, y, z, settings.sensitivity, dt))
-                }
-                if (settings.autoDetect) {
-                    val inVehicle = detector.addSample(sqrt(x * x + y * y + z * z), dt)
-                    if (inVehicle && !overlayShown) {
-                        showOverlay(); updateNotification()
-                    } else if (!inVehicle && overlayShown) {
-                        hideOverlay(); updateNotification()
-                    }
-                }
-            }
+            Sensor.TYPE_ACCELEROMETER -> handleAccelerometer(event)
+        }
+    }
+
+    private fun handleLinearAcceleration(event: SensorEvent) {
+        if (!needsMotionCues) return
+        val dt = sensorTiming.linear(event.timestamp)
+        if (dt <= 0f) return
+        val drift = engine.update(
+            event.values[0], event.values[1], event.values[2],
+            settings.sensitivity, dt,
+        )
+        overlayView?.setDrift(drift)
+    }
+
+    private fun handleAccelerometer(event: SensorEvent) {
+        val x = event.values[0]
+        val y = event.values[1]
+        val z = event.values[2]
+        if (needsMotionCues && (!hasLinearSensor || !hasGravitySensor)) {
+            updateDriftFromAccelerometer(x, y, z, sensorTiming.accelerometer(event.timestamp))
+        }
+        if (settings.autoDetect) {
+            updateVehicleDetection(x, y, z, sensorTiming.detector(event.timestamp))
+        }
+    }
+
+    private fun updateDriftFromAccelerometer(x: Float, y: Float, z: Float, dt: Float) {
+        if (dt <= 0f) return
+        if (!hasLinearSensor) {
+            overlayView?.setDrift(
+                engine.updateFromAccelerometer(x, y, z, settings.sensitivity, dt)
+            )
+        } else {
+            engine.updateGravityEstimate(x, y, z, dt)
+        }
+    }
+
+    private fun updateVehicleDetection(x: Float, y: Float, z: Float, dt: Float) {
+        if (dt <= 0f) return
+        val inVehicle = detector.addSample(sqrt(x * x + y * y + z * z), dt)
+        if (inVehicle != overlayShown) {
+            applyArmedVisibility()
+            updateNotification()
         }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    private fun deltaSeconds(now: Long, last: Long): Float {
-        if (last == 0L) return 0f
-        return ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f)
-    }
-
     // ---- Overlay window ----
 
     private fun showOverlay() {
         if (overlayShown) return
+        // The user can revoke the overlay permission from system settings while we are armed;
+        // adding the window would then throw. Shut down cleanly instead of crashing.
+        if (!android.provider.Settings.canDrawOverlays(this)) {
+            stopArmed()
+            return
+        }
         val view = overlayView ?: OverlayView(this).also {
             it.applySettings(settings)
             overlayView = it
         }
-        windowManager.addView(view, overlayLayoutParams())
-        view.start()
+        val added = runCatching { windowManager.addView(view, overlayLayoutParams()) }.isSuccess
+        if (!added) {
+            stopArmed()
+            return
+        }
         overlayShown = true
+        updateOverlayAnimation()
+        updateSensorRegistration()
     }
 
     private fun hideOverlay() {
@@ -167,6 +283,15 @@ class OverlayService : LifecycleService(), SensorEventListener {
             runCatching { windowManager.removeView(it) }
         }
         overlayShown = false
+        updateSensorRegistration()
+    }
+
+    private val needsMotionCues: Boolean
+        get() = overlayShown && settings.patternStyle != PatternStyle.STATIC
+
+    private fun updateOverlayAnimation() {
+        val view = overlayView ?: return
+        if (screenOn && needsMotionCues) view.start() else view.stop()
     }
 
     private fun overlayLayoutParams(): WindowManager.LayoutParams = WindowManager.LayoutParams(
@@ -178,22 +303,48 @@ class OverlayService : LifecycleService(), SensorEventListener {
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
         PixelFormat.TRANSLUCENT,
-    )
+    ).apply {
+        // Extend the dot ring into the display cutout area instead of leaving a bare notch strip.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+    }
+
+    // ---- Rotation ----
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateScreenRotation()
+    }
+
+    private fun updateScreenRotation() {
+        // Surface.ROTATION_0..270 are defined as 0..3 quarter-turns, matching the engine's input.
+        @Suppress("DEPRECATION")
+        engine.setScreenRotation(windowManager.defaultDisplay.rotation)
+        // Rotation can clear the engine's projected filter state; keep the renderer in sync instead
+        // of letting it continue with a drift vector expressed in the previous screen basis.
+        overlayView?.setDrift(engine.currentDrift)
+    }
 
     // ---- Lifecycle / foreground ----
 
     private fun stopArmed() {
+        armed = false
         _running.value = false
         hideOverlay()
-        runCatching { sensorManager.unregisterListener(this) }
+        sensorManager.unregisterListener(this)
         stopForegroundCompat()
         stopSelf()
     }
 
     override fun onDestroy() {
+        armed = false
         _running.value = false
         hideOverlay()
-        runCatching { sensorManager.unregisterListener(this) }
+        sensorManager.unregisterListener(this)
+        runCatching { unregisterReceiver(screenReceiver) }
         overlayView = null
         super.onDestroy()
     }
@@ -210,12 +361,7 @@ class OverlayService : LifecycleService(), SensorEventListener {
     }
 
     private fun stopForegroundCompat() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(Service.STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
+        stopForeground(Service.STOP_FOREGROUND_REMOVE)
     }
 
     private fun updateNotification() {
@@ -252,15 +398,13 @@ class OverlayService : LifecycleService(), SensorEventListener {
         .build()
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.notif_channel_name),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply { description = getString(R.string.notif_channel_desc) }
-            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
-                .createNotificationChannel(channel)
-        }
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notif_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply { description = getString(R.string.notif_channel_desc) }
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
+            .createNotificationChannel(channel)
     }
 
     companion object {
@@ -268,6 +412,12 @@ class OverlayService : LifecycleService(), SensorEventListener {
         private const val NOTIFICATION_ID = 1
         const val ACTION_START = "io.github.aymericferreira.motioncues.START"
         const val ACTION_STOP = "io.github.aymericferreira.motioncues.STOP"
+
+        /** Drift dt clamp: one missed frame's worth. */
+        private const val MAX_DRIFT_DT = 0.1f
+
+        /** Detector dt clamp: generous, so slow sensor delivery still advances dwell timers. */
+        private const val MAX_DETECTOR_DT = 0.5f
 
         private val _running = MutableStateFlow(false)
 

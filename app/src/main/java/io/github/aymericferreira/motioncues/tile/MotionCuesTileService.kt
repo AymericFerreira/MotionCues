@@ -7,17 +7,36 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import io.github.aymericferreira.motioncues.MainActivity
 import io.github.aymericferreira.motioncues.overlay.OverlayService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Quick Settings tile that toggles the overlay. A tile click is a valid foreground trigger for
  * starting the foreground service. If the overlay permission isn't granted yet, it opens the app
  * instead so the user can grant it.
+ *
+ * While the tile is visible it collects [OverlayService.running], so stopping the overlay from the
+ * notification (or the service dying) updates the tile immediately instead of leaving it stale.
  */
 class MotionCuesTileService : TileService() {
 
+    private var listeningJob: Job? = null
+
     override fun onStartListening() {
         super.onStartListening()
-        updateTile()
+        listeningJob?.cancel()
+        listeningJob = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+            OverlayService.running.collect { updateTile(it) }
+        }
+    }
+
+    override fun onStopListening() {
+        listeningJob?.cancel()
+        listeningJob = null
+        super.onStopListening()
     }
 
     override fun onClick() {
@@ -29,12 +48,11 @@ class MotionCuesTileService : TileService() {
         } else {
             openApp()
         }
-        updateTile()
     }
 
-    private fun updateTile() {
+    private fun updateTile(running: Boolean) {
         val tile = qsTile ?: return
-        tile.state = if (OverlayService.running.value) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.state = if (running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.updateTile()
     }
 

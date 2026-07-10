@@ -38,8 +38,9 @@ class OverlayView(context: Context) : View(context) {
             val dt = if (lastFrameNs == 0L) 0f
             else ((frameTimeNanos - lastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.1f)
             lastFrameNs = frameTimeNanos
-            dotField.update(drift, dt)
-            invalidate()
+            // Only redraw when a dot visibly moved — steady cruising and the static grid cost
+            // nothing beyond this per-frame check.
+            if (dotField.update(drift, dt)) invalidate()
             choreographer.postFrameCallback(this)
         }
     }
@@ -53,6 +54,8 @@ class OverlayView(context: Context) : View(context) {
 
     fun stop() {
         running = false
+        drift = Vec2.ZERO
+        dotField.resetMotion()
         choreographer.removeFrameCallback(frameCallback)
     }
 

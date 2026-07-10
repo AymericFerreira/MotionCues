@@ -8,11 +8,15 @@ It's designed for reading or browsing as a passenger (Kindle, web, articles…).
 
 ## What it does
 
-- A motion-driven **dot overlay** powered by the phone's accelerometer.
+- A motion-driven **dot overlay** powered by the phone's motion sensors.
+- **Works at any reading angle** — flat on your lap, upright, tilted, or landscape. The gravity
+  direction anchors the motion axes, so the cue strength doesn't depend on how you hold the phone.
 - Customization: **color, count, size, motion sensitivity, background dimming**, and a
   **pattern style** (dynamic dots vs. a static reference grid).
-- **Auto-start in a moving vehicle** using motion sensors only — plus a manual toggle and a
-  **Quick Settings tile**.
+- **Auto-show in a moving vehicle** (while the overlay service is running) using motion sensors
+  only — plus a manual toggle and a **Quick Settings tile**.
+- **Battery-aware**: redraws only when the dots actually move, drops to a slow sensor rate while
+  merely watching for vehicle motion, and stops sampling entirely while the screen is off.
 - **No data collection, no analytics, no ads, no network access.** Everything runs on-device.
 
 ## Important limitation
@@ -50,7 +54,8 @@ CI (GitHub Actions) builds the APK and runs the tests on every push and pull req
 - **Notifications** — for the ongoing foreground-service notification while the overlay runs.
 - **Foreground service (special use)** — to keep the overlay alive over other apps.
 
-No location, no internet, no sensors beyond the accelerometer.
+No location, no internet, no sensors beyond the accelerometer and its derived motion sensors
+(linear acceleration / gravity).
 
 ## Support
 

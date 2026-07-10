@@ -30,6 +30,23 @@ class DotFieldTest {
         assertTrue("y=${d.y} out of range", d.y >= 0f && d.y < 1f)
     }
 
+    @Test fun `update reports idle so the renderer can skip redraws`() {
+        val static = DotField(count = 9, pattern = PatternStyle.STATIC)
+        assertFalse("static never moves", static.update(Vec2(1f, 1f), dt = 0.02f))
+
+        val edges = DotField(count = 8, pattern = PatternStyle.EDGES)
+        assertFalse("edges idle without drift", edges.update(Vec2.ZERO, dt = 0.02f))
+        assertTrue("edges move under drift", edges.update(Vec2(0.3f, 0f), dt = 0.02f))
+
+        val dynamic = DotField(count = 5, pattern = PatternStyle.DYNAMIC)
+        assertFalse("dynamic idle from rest", dynamic.update(Vec2.ZERO, dt = 0.02f))
+        assertTrue("dynamic moves under drift", dynamic.update(Vec2(0.3f, 0f), dt = 0.02f))
+        // Velocities keep it moving briefly after drift stops, then it settles back to idle.
+        assertTrue("residual velocity keeps moving", dynamic.update(Vec2.ZERO, dt = 0.02f))
+        repeat(400) { dynamic.update(Vec2.ZERO, dt = 0.02f) }
+        assertFalse("settled back to idle", dynamic.update(Vec2.ZERO, dt = 0.02f))
+    }
+
     @Test fun `dots settle to a stop when drift returns to zero`() {
         val field = DotField(count = 5, pattern = PatternStyle.DYNAMIC)
         repeat(50) { field.update(Vec2(0.4f, -0.3f), dt = 0.02f) } // build up motion
@@ -38,6 +55,20 @@ class DotFieldTest {
             assertTrue("vx=${it.vx} should have decayed", abs(it.vx) < 0.01f)
             assertTrue("vy=${it.vy} should have decayed", abs(it.vy) < 0.01f)
         }
+    }
+
+    @Test fun `reset motion prevents stale velocity from resuming`() {
+        val field = DotField(count = 5, pattern = PatternStyle.DYNAMIC)
+        repeat(50) { field.update(Vec2(0.4f, -0.3f), dt = 0.02f) }
+        assertTrue(field.dots.any { abs(it.vx) > 0.01f || abs(it.vy) > 0.01f })
+
+        field.resetMotion()
+
+        field.dots.forEach {
+            assertEquals(0f, it.vx, 0f)
+            assertEquals(0f, it.vy, 0f)
+        }
+        assertFalse(field.update(Vec2.ZERO, dt = 0.02f))
     }
 
     @Test fun `static pattern lays a lattice and ignores drift`() {
