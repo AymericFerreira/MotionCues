@@ -39,7 +39,7 @@ fun AboutScreen(onBack: () -> Unit) {
             TopAppBar(
                 title = { Text(stringResource(R.string.about_title)) },
                 navigationIcon = {
-                    TextButton(onClick = onBack) { Text("‹ Back") }
+                    TextButton(onClick = onBack) { Text("‹ " + stringResource(R.string.about_back)) }
                 },
             )
         },
