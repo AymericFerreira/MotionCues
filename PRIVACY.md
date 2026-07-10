@@ -10,10 +10,11 @@
   analytics, and no advertising.
 - **Sensors stay on-device.** Accelerometer readings are used only, in real time, to animate the
   dot overlay and to detect vehicle motion. They are never recorded, stored, or transmitted.
-- **Settings stay on-device.** Your preferences are saved locally with Android DataStore and never
-  leave your phone.
+- **Settings stay under your control.** Your preferences are saved locally with Android DataStore
+  and excluded from Android cloud and device-transfer backups. They leave the app only when you
+  explicitly use the settings export action and choose where to save the file.
 
-Because no data is collected, there is nothing to request, export, or delete beyond uninstalling the
-app.
+Because no data is collected, there is nothing to request or delete beyond the local settings, which
+you can export from the app or delete by uninstalling it.
 
 If you have questions, open an issue on the project's source repository.

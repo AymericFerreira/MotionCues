@@ -33,8 +33,8 @@
     <string name="settings_title">Motion Cues</string>
     <string name="settings_start">Start overlay</string>
     <string name="settings_stop">Stop overlay</string>
-    <string name="settings_auto_detect">Auto-start in a moving vehicle</string>
-    <string name="settings_auto_detect_desc">Uses motion sensors only — no location, no tracking.</string>
+    <string name="settings_auto_detect">Auto-show in a moving vehicle</string>
+    <string name="settings_auto_detect_desc">While the overlay is running, dots appear when driving starts and hide when it stops. Uses motion sensors only — no location, no tracking.</string>
     <string name="settings_pattern">Pattern</string>
     <string name="settings_pattern_dynamic">Dynamic</string>
     <string name="settings_pattern_edges">Edges</string>
@@ -52,10 +52,22 @@
     <string name="settings_import">Import</string>
     <string name="toast_settings_exported">Settings exported</string>
     <string name="toast_settings_imported">Settings imported</string>
-    <string name="toast_settings_error">Couldn\'t read that settings file</string>
+    <string name="toast_settings_export_error">Couldn\'t write the settings file</string>
+    <string name="toast_settings_import_error">Couldn\'t read that settings file</string>
+
+    <!-- Color picker -->
+    <string name="color_white">White</string>
+    <string name="color_black">Black</string>
+    <string name="color_red">Red</string>
+    <string name="color_yellow">Yellow</string>
+    <string name="color_green">Green</string>
+    <string name="color_blue">Blue</string>
+    <string name="color_purple">Purple</string>
+    <string name="color_pink">Pink</string>
 
     <!-- About -->
     <string name="about_title">About</string>
+    <string name="about_back">Back</string>
     <string name="about_tagline">Free and open-source motion-sickness dots for Android.</string>
     <string name="about_privacy_title">Privacy</string>
     <string name="about_privacy_body">No data is collected. No analytics, no ads, no network access. Everything runs on your device.</string>

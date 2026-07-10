@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Settings can be exported explicitly; do not copy them through automatic backup. -->
+    <exclude
+        domain="file"
+        path="datastore/" />
+</full-backup-content>

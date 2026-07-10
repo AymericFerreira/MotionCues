@@ -85,14 +85,18 @@ private fun MotionCuesRoot() {
     ) { uri ->
         if (uri != null) scope.launch(Dispatchers.IO) {
             val ok = runCatching {
-                context.contentResolver.openOutputStream(uri)?.use {
+                val output = context.contentResolver.openOutputStream(uri)
+                    ?: error("document provider returned no output stream")
+                output.use {
                     it.write(SettingsCodec.encode(settings).toByteArray())
                 }
             }.isSuccess
             withContext(Dispatchers.Main) {
                 Toast.makeText(
                     context,
-                    context.getString(if (ok) R.string.toast_settings_exported else R.string.toast_settings_error),
+                    context.getString(
+                        if (ok) R.string.toast_settings_exported else R.string.toast_settings_export_error
+                    ),
                     Toast.LENGTH_SHORT,
                 ).show()
             }
@@ -104,14 +108,17 @@ private fun MotionCuesRoot() {
     ) { uri ->
         if (uri != null) scope.launch(Dispatchers.IO) {
             val ok = runCatching {
-                val text = context.contentResolver.openInputStream(uri)
-                    ?.bufferedReader()?.use { it.readText() } ?: error("empty")
-                store.setAll(SettingsCodec.decode(text))
+                val input = context.contentResolver.openInputStream(uri) ?: error("empty")
+                val decoded = input.bufferedReader().use { SettingsCodec.decode(it) }
+                    ?: error("not a settings file")
+                store.setAll(decoded)
             }.isSuccess
             withContext(Dispatchers.Main) {
                 Toast.makeText(
                     context,
-                    context.getString(if (ok) R.string.toast_settings_imported else R.string.toast_settings_error),
+                    context.getString(
+                        if (ok) R.string.toast_settings_imported else R.string.toast_settings_import_error
+                    ),
                     Toast.LENGTH_SHORT,
                 ).show()
             }

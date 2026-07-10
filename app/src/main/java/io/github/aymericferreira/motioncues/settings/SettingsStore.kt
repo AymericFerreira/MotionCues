@@ -5,12 +5,15 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
 /** Single DataStore instance for the process. */
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
@@ -22,33 +25,38 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
  */
 class SettingsStore(private val context: Context) {
 
-    val settings: Flow<Settings> = context.dataStore.data.map { it.toSettings() }
+    val settings: Flow<Settings> = context.dataStore.data
+        .catch { error ->
+            if (error is IOException) emit(emptyPreferences()) else throw error
+        }
+        .map { it.toSettings() }
 
     suspend fun setDotColor(value: Int) = put(Keys.DOT_COLOR, value)
     suspend fun setDotCount(value: Int) =
         put(Keys.DOT_COUNT, value.coerceIn(Settings.DOT_COUNT_RANGE))
     suspend fun setDotSizeDp(value: Float) =
-        put(Keys.DOT_SIZE_DP, value.coerceIn(Settings.DOT_SIZE_DP_RANGE))
+        put(Keys.DOT_SIZE_DP, Settings(dotSizeDp = value).normalized().dotSizeDp)
     suspend fun setDotOpacity(value: Float) =
-        put(Keys.DOT_OPACITY, value.coerceIn(Settings.DOT_OPACITY_RANGE))
+        put(Keys.DOT_OPACITY, Settings(dotOpacity = value).normalized().dotOpacity)
     suspend fun setSensitivity(value: Float) =
-        put(Keys.SENSITIVITY, value.coerceIn(Settings.SENSITIVITY_RANGE))
+        put(Keys.SENSITIVITY, Settings(sensitivity = value).normalized().sensitivity)
     suspend fun setBackgroundDim(value: Float) =
-        put(Keys.BACKGROUND_DIM, value.coerceIn(Settings.BACKGROUND_DIM_RANGE))
+        put(Keys.BACKGROUND_DIM, Settings(backgroundDim = value).normalized().backgroundDim)
     suspend fun setPatternStyle(value: PatternStyle) = put(Keys.PATTERN, value.name)
     suspend fun setAutoDetect(value: Boolean) = put(Keys.AUTO_DETECT, value)
 
     /** Atomically replace every setting in one write (used by import). Values are coerced. */
     suspend fun setAll(s: Settings) {
+        val safe = s.normalized()
         context.dataStore.edit {
-            it[Keys.DOT_COLOR] = s.dotColor
-            it[Keys.DOT_COUNT] = s.dotCount.coerceIn(Settings.DOT_COUNT_RANGE)
-            it[Keys.DOT_SIZE_DP] = s.dotSizeDp.coerceIn(Settings.DOT_SIZE_DP_RANGE)
-            it[Keys.DOT_OPACITY] = s.dotOpacity.coerceIn(Settings.DOT_OPACITY_RANGE)
-            it[Keys.SENSITIVITY] = s.sensitivity.coerceIn(Settings.SENSITIVITY_RANGE)
-            it[Keys.BACKGROUND_DIM] = s.backgroundDim.coerceIn(Settings.BACKGROUND_DIM_RANGE)
-            it[Keys.PATTERN] = s.patternStyle.name
-            it[Keys.AUTO_DETECT] = s.autoDetect
+            it[Keys.DOT_COLOR] = safe.dotColor
+            it[Keys.DOT_COUNT] = safe.dotCount
+            it[Keys.DOT_SIZE_DP] = safe.dotSizeDp
+            it[Keys.DOT_OPACITY] = safe.dotOpacity
+            it[Keys.SENSITIVITY] = safe.sensitivity
+            it[Keys.BACKGROUND_DIM] = safe.backgroundDim
+            it[Keys.PATTERN] = safe.patternStyle.name
+            it[Keys.AUTO_DETECT] = safe.autoDetect
         }
     }
 
@@ -65,7 +73,7 @@ class SettingsStore(private val context: Context) {
         backgroundDim = this[Keys.BACKGROUND_DIM] ?: Settings.DEFAULT_BACKGROUND_DIM,
         patternStyle = PatternStyle.fromName(this[Keys.PATTERN]),
         autoDetect = this[Keys.AUTO_DETECT] ?: Settings.DEFAULT_AUTO_DETECT,
-    )
+    ).normalized()
 
     private object Keys {
         val DOT_COLOR = intPreferencesKey("dot_color")

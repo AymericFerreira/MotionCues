@@ -42,6 +42,15 @@ data class Settings(
     val patternStyle: PatternStyle = PatternStyle.EDGES,
     val autoDetect: Boolean = DEFAULT_AUTO_DETECT,
 ) {
+    /** Return a snapshot whose numeric fields are finite and inside their supported ranges. */
+    fun normalized(): Settings = copy(
+        dotCount = dotCount.coerceIn(DOT_COUNT_RANGE),
+        dotSizeDp = dotSizeDp.finiteIn(DOT_SIZE_DP_RANGE, DEFAULT_DOT_SIZE_DP),
+        dotOpacity = dotOpacity.finiteIn(DOT_OPACITY_RANGE, DEFAULT_DOT_OPACITY),
+        sensitivity = sensitivity.finiteIn(SENSITIVITY_RANGE, DEFAULT_SENSITIVITY),
+        backgroundDim = backgroundDim.finiteIn(BACKGROUND_DIM_RANGE, DEFAULT_BACKGROUND_DIM),
+    )
+
     companion object {
         const val DEFAULT_DOT_COLOR: Int = 0xFFFFFFFF.toInt()
         const val DEFAULT_DOT_COUNT: Int = 8
@@ -58,3 +67,8 @@ data class Settings(
         val BACKGROUND_DIM_RANGE: ClosedFloatingPointRange<Float> = 0f..0.8f
     }
 }
+
+private fun Float.finiteIn(
+    range: ClosedFloatingPointRange<Float>,
+    default: Float,
+): Float = if (isFinite()) coerceIn(range) else default
